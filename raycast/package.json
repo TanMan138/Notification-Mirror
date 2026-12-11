@@ -1,0 +1,55 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "notification-mirror",
+  "title": "Notification Mirror",
+  "description": "See the latest notifications mirrored from your Android phone.",
+  "icon": "extension-icon.png",
+  "author": "tanmay",
+  "license": "MIT",
+  "platforms": ["macOS"],
+  "categories": ["Productivity"],
+  "commands": [
+    {
+      "name": "recent-notifications",
+      "title": "Recent Notifications",
+      "description": "Show the last 10 notifications mirrored from your Android phone.",
+      "mode": "view"
+    }
+  ],
+  "preferences": [
+    {
+      "name": "supabaseUrl",
+      "type": "textfield",
+      "required": true,
+      "title": "Supabase Project URL",
+      "description": "The same project the Android and Mac apps use.",
+      "placeholder": "https://abcdefgh.supabase.co"
+    },
+    {
+      "name": "supabaseKey",
+      "type": "password",
+      "required": true,
+      "title": "Supabase Publishable Key",
+      "description": "The publishable (anon) key, not the secret key.",
+      "placeholder": "sb_publishable_..."
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.104.0",
+    "@raycast/utils": "^2.0.0"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^2.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "eslint": "^9.0.0",
+    "prettier": "^3.0.0",
+    "typescript": "^5.0.0"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "fix-lint": "ray lint --fix",
+    "lint": "ray lint"
+  }
+}
