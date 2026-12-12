@@ -20,6 +20,7 @@ import java.time.temporal.ChronoUnit
 private const val TABLE = "notifications"
 private const val CHANNEL = "public:notifications"
 private const val STATUS_FUNCTION = "mirror_setup_status"
+private const val MUTED_APPS_TABLE = "muted_apps"
 
 @Serializable
 internal data class SetupStatus(
@@ -30,12 +31,24 @@ internal data class SetupStatus(
     @SerialName("reply_columns") val replyColumns: Boolean = false
 )
 
-/** Turns a status row into a verdict. Null means the function is missing. */
-internal fun setupCheck(status: SetupStatus?): ConnectionCheck = when {
+/**
+ * Turns a status row into a verdict. Null means the function is missing.
+ * [mutedAppsPresent] is probed separately because `mirror_setup_status()` stays
+ * unchanged, so older app builds keep reading it.
+ */
+internal fun setupCheck(status: SetupStatus?, mutedAppsPresent: Boolean = true): ConnectionCheck = when {
     status == null || !status.inPublication || !status.replicaIdentityFull -> ConnectionCheck.RealtimeNotReady
-    !status.replyColumns -> ConnectionCheck.SetupOutdated
+    !status.replyColumns || !mutedAppsPresent -> ConnectionCheck.SetupOutdated
     else -> ConnectionCheck.Ok
 }
+
+/**
+ * Whether the muted_apps probe proved the table exists. Only a missing-table
+ * failure counts against it: a dropped connection proves nothing, and nagging
+ * about it would be noise.
+ */
+internal fun mutedAppsPresent(probeFailure: Exception?): Boolean =
+    probeFailure == null || classifyConnectionFailure(probeFailure) != ConnectionCheck.TableMissing
 
 interface NotificationRepository {
     suspend fun send(notification: MirroredNotification)
@@ -102,10 +115,19 @@ class SupabaseNotificationRepository(
     }
 
     private suspend fun checkRealtimeReady(): ConnectionCheck = try {
-        setupCheck(client.postgrest.rpc(STATUS_FUNCTION).decodeList<SetupStatus>().firstOrNull())
+        val status = client.postgrest.rpc(STATUS_FUNCTION).decodeList<SetupStatus>().firstOrNull()
+        setupCheck(status, mutedAppsPresent(probeMutedApps()))
     } catch (_: Exception) {
         // Missing function means the project was set up from older SQL.
         ConnectionCheck.RealtimeNotReady
+    }
+
+    /** Returns the failure from reading muted_apps, or null when it read fine. */
+    private suspend fun probeMutedApps(): Exception? = try {
+        client.postgrest.from(MUTED_APPS_TABLE).select { limit(1) }
+        null
+    } catch (e: Exception) {
+        e
     }
 
     override suspend fun purgeOlderThan(hours: Int) {

@@ -15,7 +15,7 @@ A native bridge that beams Android notifications to macOS, lets you reply to mes
 - **No duplicate banners** — Group summaries, the collapsed stand-in messaging apps post alongside the real notification, are filtered out on the phone.
 - **On-the-fly Base64 image encoding** — App icons are sent from the phone and shown in macOS notifications and in the menu bar app list.
 - **Raycast extension (optional)** — Browse, search and reply to recent notifications from Raycast, for when the Mac app was not open. See [raycast/README.md](raycast/README.md).
-- **Dynamic app filtering** — Enable or disable notifications per app from the macOS menu bar; state is stored in UserDefaults and survives restarts.
+- **App muting** — Mute an app from the macOS menu bar, from a banner, or from Raycast. A muted app's notifications are dropped by your database before they are stored, and muting deletes the ones already there. Projects set up before muting existed need the setup SQL re-run; until then the Mac only hides muted banners.
 - **Cloud-Powered WebSockets** — Powered by Supabase Realtime (PostgreSQL). It works anywhere in the world, unconstrained by local Wi-Fi limitations.
 - **Your own backend** — You create a free Supabase project and the two apps talk only through it. There is no shared server, no account to sign up for, and nothing for anyone else to see.
 
@@ -75,6 +75,7 @@ Android-Mac-Notification-Mirror/
 
 - Notifications pass through **your own** Supabase project. Nothing is sent anywhere else, and neither app talks to any server the other user controls.
 - Rows older than 24 hours are deleted hourly by a scheduled job in your own project, with the phone sweeping as a fallback.
+- Notifications from muted apps are never stored. The text still reaches your own database, where a trigger discards it.
 - Credentials live in the Android Keystore and the macOS Keychain, never in a plain preferences file.
 - A pairing code carries your project URL and publishable key and grants full access to that table. It expires after five minutes — do not share it.
 
