@@ -59,6 +59,9 @@ struct MenuBarContentView: View {
                         } icon: {
                             AppIconView(base64: viewModel.appIcons[appName])
                         }
+                        // Menus hide item images in apps built with the macOS 27
+                        // SDK unless the icon is asked for.
+                        .labelStyle(.titleAndIcon)
                     }
                 }
             }
