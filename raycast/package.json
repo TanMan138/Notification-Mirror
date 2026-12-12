@@ -12,7 +12,7 @@
     {
       "name": "recent-notifications",
       "title": "Recent Notifications",
-      "description": "Show the last 10 notifications mirrored from your Android phone.",
+      "description": "Browse, search and reply to notifications mirrored from your Android phone.",
       "mode": "view"
     }
   ],

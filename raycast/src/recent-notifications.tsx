@@ -1,113 +1,333 @@
-import { Action, ActionPanel, Color, Icon, List, Toast, getPreferenceValues, showToast, Keyboard } from "@raycast/api";
-import { useFetch } from "@raycast/utils";
+import {
+  Action,
+  ActionPanel,
+  Color,
+  Icon,
+  Image,
+  Keyboard,
+  List,
+  Toast,
+  getPreferenceValues,
+  openExtensionPreferences,
+  showToast,
+} from "@raycast/api";
+import { getAvatarIcon, useCachedState, useFetch } from "@raycast/utils";
+import { useMemo, useState } from "react";
+import {
+  MAX_ROWS,
+  PAGE_SIZE,
+  Row,
+  RowFilter,
+  appNamesURL,
+  classifyError,
+  connection,
+  displayAppName,
+  listURL,
+  parseJSON,
+  patchRow,
+  urlProblem,
+} from "./api";
+import { useAppIcon } from "./icons";
+import { ReplyForm } from "./reply-form";
+import { absoluteTime, detectCode, detectURL, markdownText, relativeTime } from "./text";
 
-const LIMIT = 10;
+const REPLY_TAGS: Record<string, { label: string; color: Color }> = {
+  pending: { label: "Reply pending", color: Color.Orange },
+  sent: { label: "Reply sent", color: Color.Green },
+  failed: { label: "Reply failed", color: Color.Red },
+};
 
-interface Row {
-  // bigint on projects from the documented SQL, uuid on older ones.
-  id: string | number;
-  notification_key: string;
-  app_name: string | null;
-  title: string;
-  body_text: string | null;
-  is_dismissed: boolean;
-  created_at: string;
+function appIcon(path: string | undefined, displayName: string): Image.ImageLike {
+  const avatar = getAvatarIcon(displayName);
+  return path ? { source: path, fallback: avatar, mask: Image.Mask.RoundedRectangle } : avatar;
 }
 
-// Same rule as the Mac app's Config.swift: host-only values get https://.
-function baseURL(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
-  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-}
-
-function relativeTime(iso: string): string {
-  const seconds = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
-  if (seconds < 60) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return `${Math.floor(hours / 24)} d ago`;
+function dedupe(rows: Row[]): Row[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const id = String(row.id);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 export default function Command() {
-  const { supabaseUrl, supabaseKey } = getPreferenceValues<Preferences>();
-  const base = baseURL(supabaseUrl);
-  const headers = { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` };
+  const { supabaseUrl } = getPreferenceValues<Preferences>();
+  const problem = urlProblem(supabaseUrl);
+  const { base, headers } = connection();
 
-  const query = new URLSearchParams({
-    select: "id,notification_key,app_name,title,body_text,is_dismissed,created_at",
-    order: "created_at.desc",
-    limit: String(LIMIT),
-  });
+  const [dropdown, setDropdown] = useState("all");
+  const [search, setSearch] = useState("");
+  const [showDetail, setShowDetail] = useCachedState("show-detail", false);
 
-  const { data, isLoading, revalidate } = useFetch<Row[]>(`${base}/rest/v1/notifications?${query}`, {
+  // Distinct apps for the dropdown. Display name -> every raw app_name behind it.
+  const { data: appRows } = useFetch<{ app_name: string | null }[]>(appNamesURL(base), {
     headers,
+    execute: !problem,
     keepPreviousData: true,
-    failureToastOptions: { title: "Could not load notifications" },
+    parseResponse: parseJSON,
+    onError: () => undefined,
   });
+  const apps = useMemo(() => {
+    const map = new Map<string, (string | null)[]>();
+    for (const { app_name } of appRows ?? []) {
+      const name = displayAppName(app_name);
+      const raws = map.get(name) ?? [];
+      if (!raws.includes(app_name)) raws.push(app_name);
+      map.set(name, raws);
+    }
+    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [appRows]);
 
-  // Filter on the primary key, never notification_key: messaging apps reuse one
-  // key for a whole conversation, so the key would dismiss the entire history.
+  const filter: RowFilter = useMemo(() => {
+    if (dropdown === "active") return { kind: "active" };
+    if (dropdown.startsWith("app:")) {
+      const displayName = dropdown.slice(4);
+      const rawNames = apps.find(([name]) => name === displayName)?.[1] ?? [displayName];
+      return { kind: "app", displayName, rawNames };
+    }
+    return { kind: "all" };
+  }, [dropdown, apps]);
+
+  const { data, isLoading, error, pagination, revalidate } = useFetch<Row[], Row[], Row[]>(
+    (options) => listURL(base, filter, search, options.lastItem as Row | undefined),
+    {
+      headers,
+      execute: !problem,
+      keepPreviousData: true,
+      initialData: [],
+      parseResponse: parseJSON,
+      mapResult: (result) => ({ data: dedupe(result), hasMore: result.length === PAGE_SIZE }),
+      // Errors are shown as the empty view below instead of a toast.
+      onError: () => undefined,
+    },
+  );
+
+  const rows = useMemo(() => dedupe(data ?? []).slice(0, MAX_ROWS), [data]);
+  const capped = rows.length >= MAX_ROWS;
+  const listPagination = pagination ? { ...pagination, hasMore: pagination.hasMore && !capped } : undefined;
+  const filtered = filter.kind !== "all" || search.trim() !== "";
+
   async function dismiss(row: Row) {
     const toast = await showToast({ style: Toast.Style.Animated, title: "Dismissing…" });
     try {
-      const response = await fetch(`${base}/rest/v1/notifications?id=eq.${encodeURIComponent(String(row.id))}`, {
-        method: "PATCH",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ is_dismissed: true }),
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await patchRow(row.id, { is_dismissed: true });
       toast.style = Toast.Style.Success;
       toast.title = "Dismissed on phone";
       revalidate();
-    } catch (error) {
+    } catch (err) {
       toast.style = Toast.Style.Failure;
       toast.title = "Could not dismiss";
-      toast.message = error instanceof Error ? error.message : String(error);
+      toast.message = err instanceof Error ? err.message : String(err);
     }
   }
 
-  return (
-    <List isLoading={isLoading} isShowingDetail={false} searchBarPlaceholder="Filter recent notifications">
+  const fixActions = (
+    <ActionPanel>
+      <Action title="Open Extension Preferences" icon={Icon.Gear} onAction={openExtensionPreferences} />
+      {!problem ? <Action title="Try Again" icon={Icon.ArrowClockwise} onAction={revalidate} /> : null}
+    </ActionPanel>
+  );
+
+  let emptyView = (
+    <List.EmptyView
+      icon={Icon.BellDisabled}
+      title={filtered ? "No matching notifications" : "No notifications yet"}
+      description={filtered ? "Try another search or filter." : "Nothing has been mirrored from your phone."}
+    />
+  );
+  if (problem) {
+    emptyView = (
       <List.EmptyView
-        icon={Icon.BellDisabled}
-        title="No notifications yet"
-        description="Nothing has been mirrored from your phone."
+        icon={Icon.Link}
+        title="Check the Supabase Project URL"
+        description={problem}
+        actions={fixActions}
       />
-      {(data ?? []).map((row) => {
-        const app = row.app_name?.trim() || "Unknown";
-        return (
-          <List.Item
-            key={String(row.id)}
-            icon={row.is_dismissed ? { source: Icon.BellDisabled, tintColor: Color.SecondaryText } : Icon.Bell}
-            title={row.title}
-            subtitle={row.body_text ?? ""}
-            keywords={[app, row.body_text ?? ""]}
-            accessories={[{ tag: app }, { text: relativeTime(row.created_at), tooltip: row.created_at }]}
-            actions={
-              <ActionPanel>
-                {row.body_text ? <Action.CopyToClipboard title="Copy Message" content={row.body_text} /> : null}
-                <Action.CopyToClipboard title="Copy Title" content={row.title} />
-                {!row.is_dismissed ? (
-                  <Action
-                    title="Dismiss on Phone"
-                    icon={Icon.XMarkCircle}
-                    shortcut={{ modifiers: ["cmd"], key: "d" }}
-                    onAction={() => dismiss(row)}
-                  />
-                ) : null}
-                <Action
-                  title="Refresh"
-                  icon={Icon.ArrowClockwise}
-                  shortcut={Keyboard.Shortcut.Common.Refresh}
-                  onAction={revalidate}
-                />
-              </ActionPanel>
-            }
-          />
-        );
-      })}
+    );
+  } else if (error) {
+    const kind = classifyError(error);
+    emptyView =
+      kind === "auth" ? (
+        <List.EmptyView
+          icon={Icon.Lock}
+          title="Supabase rejected the request"
+          description={`${error.message}\nCheck the publishable key, and that the anon role has the select grant on public.notifications.`}
+          actions={fixActions}
+        />
+      ) : kind === "offline" ? (
+        <List.EmptyView
+          icon={Icon.WifiDisabled}
+          title="Cannot reach Supabase"
+          description="You look offline, or the project URL does not resolve."
+          actions={fixActions}
+        />
+      ) : (
+        <List.EmptyView
+          icon={Icon.ExclamationMark}
+          title="Could not load notifications"
+          description={error.message}
+          actions={fixActions}
+        />
+      );
+  }
+
+  const showRows = !problem && !error;
+
+  return (
+    <List
+      isLoading={!problem && isLoading}
+      isShowingDetail={showRows && showDetail && rows.length > 0}
+      filtering={false}
+      throttle
+      onSearchTextChange={setSearch}
+      pagination={showRows ? listPagination : undefined}
+      searchBarPlaceholder="Search titles and messages"
+      searchBarAccessory={
+        <List.Dropdown tooltip="Filter notifications" value={dropdown} onChange={setDropdown}>
+          <List.Dropdown.Item title="All" value="all" icon={Icon.Bell} />
+          <List.Dropdown.Item title="Not Dismissed" value="active" icon={Icon.Circle} />
+          <List.Dropdown.Section title="Apps">
+            {apps.map(([name, raws]) => (
+              <AppDropdownItem key={name} displayName={name} rawAppName={raws[0]} />
+            ))}
+          </List.Dropdown.Section>
+        </List.Dropdown>
+      }
+    >
+      {emptyView}
+      {showRows
+        ? rows.map((row) => (
+            <NotificationItem
+              key={String(row.id)}
+              row={row}
+              showDetail={showDetail}
+              onToggleDetail={() => setShowDetail((value) => !value)}
+              onDismiss={() => dismiss(row)}
+              onRefresh={revalidate}
+            />
+          ))
+        : null}
+      {showRows && capped ? (
+        <List.Item
+          key="cap"
+          icon={Icon.Info}
+          title={`Showing latest ${MAX_ROWS}`}
+          subtitle="Search or filter to find older notifications"
+        />
+      ) : null}
     </List>
+  );
+}
+
+function AppDropdownItem({ displayName, rawAppName }: { displayName: string; rawAppName: string | null }) {
+  const path = useAppIcon(rawAppName);
+  return <List.Dropdown.Item title={displayName} value={`app:${displayName}`} icon={appIcon(path, displayName)} />;
+}
+
+function NotificationItem({
+  row,
+  showDetail,
+  onToggleDetail,
+  onDismiss,
+  onRefresh,
+}: {
+  row: Row;
+  showDetail: boolean;
+  onToggleDetail: () => void;
+  onDismiss: () => void;
+  onRefresh: () => void;
+}) {
+  const app = displayAppName(row.app_name);
+  const iconPath = useAppIcon(row.app_name);
+  const icon = appIcon(iconPath, app);
+  const code = detectCode(row.title, row.body_text);
+  const link = detectURL(row.title, row.body_text);
+  const replyTag = row.reply_status ? REPLY_TAGS[row.reply_status] : undefined;
+  // A pending reply is already on its way to the phone; sending again could deliver it twice.
+  const canReply = row.is_repliable === true && !row.is_dismissed && row.reply_status !== "pending";
+
+  const accessories: List.Item.Accessory[] = [];
+  if (replyTag) accessories.push({ tag: { value: replyTag.label, color: replyTag.color } });
+  if (row.is_dismissed) accessories.push({ icon: Icon.BellDisabled, tooltip: "Dismissed" });
+  accessories.push({ tag: app }, { text: relativeTime(row.created_at), tooltip: absoluteTime(row.created_at) });
+
+  const body = row.body_text ?? "";
+  const markdown = `## ${markdownText(row.title)}\n\n${body ? markdownText(body) : "_No message text_"}`;
+
+  return (
+    <List.Item
+      icon={icon}
+      title={row.title}
+      subtitle={showDetail ? undefined : body}
+      accessories={showDetail ? undefined : accessories}
+      detail={
+        <List.Item.Detail
+          markdown={markdown}
+          metadata={
+            <List.Item.Detail.Metadata>
+              <List.Item.Detail.Metadata.Label title="App" text={app} icon={icon} />
+              <List.Item.Detail.Metadata.Label
+                title="Received"
+                text={`${absoluteTime(row.created_at)} (${relativeTime(row.created_at)})`}
+              />
+              <List.Item.Detail.Metadata.Label title="Dismissed" text={row.is_dismissed ? "Yes" : "No"} />
+              {replyTag ? (
+                <List.Item.Detail.Metadata.TagList title="Reply">
+                  <List.Item.Detail.Metadata.TagList.Item text={replyTag.label} color={replyTag.color} />
+                </List.Item.Detail.Metadata.TagList>
+              ) : null}
+              {row.reply_text ? <List.Item.Detail.Metadata.Label title="Reply Text" text={row.reply_text} /> : null}
+            </List.Item.Detail.Metadata>
+          }
+        />
+      }
+      actions={
+        <ActionPanel>
+          {code ? (
+            <ActionPanel.Section>
+              <Action.Paste title={`Paste Code ${code}`} content={code} />
+              <Action.CopyToClipboard title="Copy Code" content={code} />
+            </ActionPanel.Section>
+          ) : null}
+          <ActionPanel.Section>
+            {canReply ? (
+              <Action.Push
+                title="Reply"
+                icon={Icon.Reply}
+                shortcut={{ modifiers: ["cmd", "shift"], key: "r" }}
+                target={<ReplyForm row={row} onSent={onRefresh} />}
+              />
+            ) : null}
+            {link ? <Action.OpenInBrowser title="Open Link" url={link} /> : null}
+            {body ? <Action.CopyToClipboard title="Copy Message" content={body} /> : null}
+            <Action.CopyToClipboard title="Copy Title" content={row.title} />
+            <Action
+              title={showDetail ? "Hide Details" : "Show Details"}
+              icon={Icon.Sidebar}
+              shortcut={{ modifiers: ["cmd", "shift"], key: "d" }}
+              onAction={onToggleDetail}
+            />
+          </ActionPanel.Section>
+          <ActionPanel.Section>
+            {!row.is_dismissed ? (
+              <Action
+                title="Dismiss on Phone"
+                icon={Icon.XMarkCircle}
+                shortcut={{ modifiers: ["cmd"], key: "d" }}
+                onAction={onDismiss}
+              />
+            ) : null}
+            <Action
+              title="Refresh"
+              icon={Icon.ArrowClockwise}
+              shortcut={Keyboard.Shortcut.Common.Refresh}
+              onAction={onRefresh}
+            />
+          </ActionPanel.Section>
+        </ActionPanel>
+      }
+    />
   );
 }
