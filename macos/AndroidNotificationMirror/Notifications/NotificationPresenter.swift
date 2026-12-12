@@ -24,6 +24,17 @@ enum ReplyFailureNotice {
     }
 }
 
+/// Copy for a mute or unmute that did not reach the database.
+enum MuteFailureNotice {
+    static func title(apps: [String], mirrored: Bool) -> String {
+        let verb = mirrored ? "unmute" : "mute"
+        let what = apps.count == 1 ? apps[0] : "\(apps.count) apps"
+        return "Could not \(verb) \(what)"
+    }
+
+    static let body = "Check your connection and try again from the menu bar."
+}
+
 /// Owns everything UNUserNotificationCenter. Reports dismissals through a closure
 /// rather than writing to Supabase itself.
 final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
@@ -165,6 +176,26 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             try await center.add(request)
         } catch {
             log.error("Could not post the reply failure: \(error.localizedDescription)")
+        }
+    }
+
+    func presentMuteFailure(apps: [String], mirrored: Bool) async {
+        let content = UNMutableNotificationContent()
+        content.title = MuteFailureNotice.title(apps: apps, mirrored: mirrored)
+        content.body = MuteFailureNotice.body
+        content.sound = .default
+        content.categoryIdentifier = failureCategoryIdentifier
+
+        let request = UNNotificationRequest(
+            identifier: UUID().uuidString,
+            content: content,
+            trigger: nil
+        )
+
+        do {
+            try await center.add(request)
+        } catch {
+            log.error("Could not post the mute failure: \(error.localizedDescription)")
         }
     }
 

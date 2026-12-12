@@ -28,6 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await MenuBarViewModel.shared.setAppMirrored(appName, false) }
         }
         self.presenter = presenter
+        MenuBarViewModel.shared.onWriteFailed = { [weak presenter] apps, mirrored in
+            Task { await presenter?.presentMuteFailure(apps: apps, mirrored: mirrored) }
+        }
         SetupWindowController.shared.configStore = configStore
 
         Task {

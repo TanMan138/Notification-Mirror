@@ -7,39 +7,23 @@ import Testing
     @Test func acceptsAFullyConfiguredProject() {
         let status = SetupStatus(inPublication: true, replicaIdentityFull: true, replyColumns: true)
 
-        #expect(NotificationRepository.setupCheck(status, mutedAppsTable: true) == .ok)
+        #expect(NotificationRepository.setupCheck(status) == .ok)
     }
 
     @Test func reportsAnOutdatedSchemaWhenOnlyReplyColumnsAreMissing() {
         let status = SetupStatus(inPublication: true, replicaIdentityFull: true, replyColumns: false)
 
-        #expect(NotificationRepository.setupCheck(status, mutedAppsTable: true) == .setupOutdated)
+        #expect(NotificationRepository.setupCheck(status) == .setupOutdated)
     }
 
     @Test func prefersTheRealtimeFailureWhenBothAreWrong() {
         let status = SetupStatus(inPublication: false, replicaIdentityFull: true, replyColumns: false)
 
-        #expect(NotificationRepository.setupCheck(status, mutedAppsTable: true) == .realtimeNotReady)
+        #expect(NotificationRepository.setupCheck(status) == .realtimeNotReady)
     }
 
     @Test func treatsAMissingStatusRowAsAnOlderSetup() {
-        #expect(NotificationRepository.setupCheck(nil, mutedAppsTable: true) == .realtimeNotReady)
-    }
-
-    @Test func reportsAnOutdatedSchemaWhenOnlyTheMutedAppsTableIsMissing() {
-        let status = SetupStatus(inPublication: true, replicaIdentityFull: true, replyColumns: true)
-
-        #expect(NotificationRepository.setupCheck(status, mutedAppsTable: false) == .setupOutdated)
-    }
-
-    @Test func prefersTheRealtimeFailureOverAMissingMutedAppsTable() {
-        let status = SetupStatus(inPublication: true, replicaIdentityFull: false, replyColumns: true)
-
-        #expect(NotificationRepository.setupCheck(status, mutedAppsTable: false) == .realtimeNotReady)
-    }
-
-    @Test func outdatedSetupCopyDoesNotBlameReplies() {
-        #expect(!ConnectionCheck.setupOutdated.userMessage.contains("replies"))
+        #expect(NotificationRepository.setupCheck(nil) == .realtimeNotReady)
     }
 
     @Test func decodesAStatusRowMissingTheReplyColumnsField() throws {

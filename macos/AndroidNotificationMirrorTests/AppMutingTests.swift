@@ -156,6 +156,55 @@ private let offline = URLError(.notConnectedToInternet)
         #expect(viewModel.appFilter["Slack"] == false)
     }
 
+    // MARK: - Before the app is ready, and failures
+
+    @Test func aChoiceMadeBeforeTheProjectIsAttachedReachesTheServer() async {
+        let defaults = isolatedDefaults()
+        let store = FakeMutedAppsStore()
+        let earlier = MenuBarViewModel(defaults: defaults)
+        earlier.attachMuting(store: store, projectURL: projectA)
+        await earlier.refreshMutes()
+
+        // A relaunch caused by tapping the banner action.
+        let viewModel = MenuBarViewModel(defaults: defaults)
+        await viewModel.setAppMirrored("Slack", false)
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        await viewModel.refreshMutes()
+
+        #expect(store.muted == ["Slack"])
+        #expect(viewModel.appFilter["Slack"] == false)
+    }
+
+    @Test func aFailedWriteSaysWhichAppAndWhichWay() async {
+        let viewModel = MenuBarViewModel(defaults: isolatedDefaults())
+        let store = FakeMutedAppsStore()
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        await viewModel.refreshMutes()
+        var failures: [String] = []
+        viewModel.onWriteFailed = { apps, mirrored in failures.append("\(apps.joined(separator: ",")) \(mirrored)") }
+        store.writeError = offline
+
+        await viewModel.setAppMirrored("Slack", false)
+
+        #expect(failures == ["Slack false"])
+    }
+
+    @Test func disableAllReportsItsFailuresOnce() async {
+        let viewModel = MenuBarViewModel(defaults: isolatedDefaults())
+        _ = viewModel.shouldShowNotification(forApp: "Mail")
+        _ = viewModel.shouldShowNotification(forApp: "Slack")
+        let store = FakeMutedAppsStore()
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        await viewModel.refreshMutes()
+        var reports: [[String]] = []
+        viewModel.onWriteFailed = { apps, _ in reports.append(apps) }
+        store.writeError = offline
+
+        await viewModel.setAllAppsMirrored(false)
+
+        #expect(reports == [["Mail", "Slack"]])
+    }
+
     // MARK: - App key
 
     @Test func appKeyTurnsANonBreakingSpaceIntoASpace() {

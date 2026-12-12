@@ -10,8 +10,7 @@ enum ConnectionCheck: Equatable {
     /// Also covers a setup that predates the status function.
     case realtimeNotReady
 
-    /// The table streams, but the project predates reply support or the
-    /// muted_apps table.
+    /// The table streams, but predates reply support.
     case setupOutdated
     case unreachable
     case unknown(String)
@@ -28,7 +27,7 @@ enum ConnectionCheck: Equatable {
             return "Connected, but the table is not set up for realtime, so nothing would be "
                 + "mirrored. Re-run the setup SQL from the phone — it is safe to re-run."
         case .setupOutdated:
-            return "Connected, but this project was set up by an older version of the app. "
+            return "Connected, but this project was set up before replies were supported. "
                 + "Re-run the setup SQL from the phone — it is safe to re-run."
         case .unreachable:
             return "Could not reach the project. Check the URL and your connection."

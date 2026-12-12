@@ -144,26 +144,18 @@ final class NotificationRepository {
             status = nil
         }
 
-        // mirror_setup_status() deliberately does not report muted_apps, so
-        // older app builds keep passing; probe the table directly instead.
-        do {
-            _ = try await client.from(mutedAppsTable).select().limit(1).execute()
-        } catch {
-            if Self.isTableMissing(error) {
-                return Self.setupCheck(status, mutedAppsTable: false)
-            }
-            return Self.classify(error)
-        }
-        return Self.setupCheck(status, mutedAppsTable: true)
+        // A missing muted_apps table is deliberately not checked: pairing must
+        // still work, and the menu says when muting needs the SQL re-run.
+        return Self.setupCheck(status)
     }
 
     /// Turns a status row into a verdict. Nil means the function is missing.
     /// A realtime problem wins: it means nothing mirrors at all.
-    static func setupCheck(_ status: SetupStatus?, mutedAppsTable: Bool) -> ConnectionCheck {
+    static func setupCheck(_ status: SetupStatus?) -> ConnectionCheck {
         guard let status, status.inPublication, status.replicaIdentityFull else {
             return .realtimeNotReady
         }
-        return status.replyColumns && mutedAppsTable ? .ok : .setupOutdated
+        return status.replyColumns ? .ok : .setupOutdated
     }
 
     /// PostgREST answers PGRST205 for a table it does not know.

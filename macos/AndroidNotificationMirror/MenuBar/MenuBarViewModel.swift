@@ -26,6 +26,13 @@ final class MenuBarViewModel {
         case disconnected = "Disconnected"
     }
 
+    private enum WriteResult {
+        case applied
+        case failed
+        /// The project changed meanwhile; nothing to apply or report.
+        case superseded
+    }
+
     /// One configured project. Compared by identity so a result that arrives
     /// after a project switch is dropped rather than applied to the new one.
     private final class MutingSession {
@@ -42,6 +49,12 @@ final class MenuBarViewModel {
     private var mutingSession: MutingSession?
     /// The last queued muting operation; see `queued`.
     private var lastMutingTask: Task<Void, Never>?
+    /// Choices made before a project was attached: tapping a banner action can
+    /// launch the app. Replayed once it is, so the first fetch cannot undo them.
+    private var choicesBeforeAttach: [String: Bool] = [:]
+    /// Reports writes the server refused or never received. The menu and the
+    /// banner have both closed by then, so nothing else would say so.
+    var onWriteFailed: ((_ apps: [String], _ mirrored: Bool) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -137,6 +150,13 @@ final class MenuBarViewModel {
         }
         mutingState = .unknown
         lastMutingTask = nil
+
+        guard let session = mutingSession else { return }
+        // Queued here, synchronously, so they land before the first fetch.
+        for (key, mirrored) in choicesBeforeAttach {
+            _ = enqueue { await self.write(key, mirrored, session) }
+        }
+        choicesBeforeAttach = [:]
     }
 
     /// Fetches the server set and applies it. The first success for a project
@@ -184,12 +204,15 @@ final class MenuBarViewModel {
     func setAppMirrored(_ name: String, _ mirrored: Bool) async -> Bool {
         let key = Self.appKey(name)
         let session = mutingSession
-        return await queued { await self.write(key, mirrored, session) }
+        let result = await queued { await self.write(key, mirrored, session) }
+        if result == .failed { onWriteFailed?([key], mirrored) }
+        return result == .applied
     }
 
     @MainActor
-    private func write(_ key: String, _ mirrored: Bool, _ session: MutingSession?) async -> Bool {
-        guard session === mutingSession else { return false }
+    private func write(_ key: String, _ mirrored: Bool, _ session: MutingSession?) async -> WriteResult {
+        guard session === mutingSession else { return .superseded }
+        if session == nil { choicesBeforeAttach[key] = mirrored }
         if let session, writesThrough(session) {
             do {
                 if mirrored {
@@ -198,18 +221,23 @@ final class MenuBarViewModel {
                     try await session.store.muteApp(key)
                 }
             } catch {
-                return false
+                return .failed
             }
-            guard session === mutingSession else { return false }
+            guard session === mutingSession else { return .superseded }
         }
         setAppEnabled(key, mirrored)
-        return true
+        return .applied
     }
 
     func setAllAppsMirrored(_ mirrored: Bool) async {
+        let session = mutingSession
+        var failed: [String] = []
         for name in appFilter.keys.sorted() where appFilter[name] != mirrored {
-            await setAppMirrored(name, mirrored)
+            if await queued({ await self.write(name, mirrored, session) }) == .failed {
+                failed.append(name)
+            }
         }
+        if !failed.isEmpty { onWriteFailed?(failed, mirrored) }
     }
 
     /// Runs muting reads and writes one at a time, in the order they were asked
@@ -217,13 +245,18 @@ final class MenuBarViewModel {
     /// a toggle made during the first upload be undone by it.
     @MainActor
     private func queued<T: Sendable>(_ operation: @escaping @MainActor () async -> T) async -> T {
+        await enqueue(operation).value
+    }
+
+    /// Takes the place in line immediately, without waiting for the result.
+    private func enqueue<T: Sendable>(_ operation: @escaping @MainActor () async -> T) -> Task<T, Never> {
         let previous = lastMutingTask
         let task = Task { @MainActor in
             await previous?.value
             return await operation()
         }
         lastMutingTask = Task { _ = await task.value }
-        return await task.value
+        return task
     }
 
     /// Before a project's first sync, a toggle stays local and is uploaded by
