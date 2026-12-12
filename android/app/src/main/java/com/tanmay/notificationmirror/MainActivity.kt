@@ -186,8 +186,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * A project set up before replies existed keeps mirroring happily and
-     * silently drops every reply. The setup screen reports it, but a configured
+     * A project set up with older SQL keeps mirroring happily and silently
+     * drops every reply, or keeps storing muted apps. The setup screen reports it, but a configured
      * user never sees that screen, so the main screen has to say so too.
      */
     private fun checkSchemaIsCurrent() {
@@ -300,14 +300,15 @@ private fun NotificationMirrorScreen(
                         )
                         Spacer(modifier = Modifier.size(8.dp))
                         Text(
-                            text = "Replies are not set up",
+                            text = "Setup SQL is out of date",
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Your Supabase project was created before replies were supported. " +
-                            "Notifications still mirror, but replying from the Mac does nothing. " +
+                        text = "Your Supabase project was set up with older SQL. " +
+                            "Notifications still mirror, but replying from the Mac may do nothing " +
+                            "and muted apps are still stored. " +
                             "Run the setup SQL again to fix it — it is safe to re-run.",
                         style = MaterialTheme.typography.bodyMedium
                     )

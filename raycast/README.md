@@ -36,6 +36,7 @@ the command an alias or hotkey (`⌘K` → **Configure Command**).
 - Shows the full message in a detail pane.
 - Replies to messaging notifications. The phone sends the reply, so it has to be
   online; the row shows whether it was sent or failed.
+- Mutes an app and deletes its stored notifications. Unmute from the Mac menu bar.
 
 | Action | Shortcut |
 |---|---|
@@ -52,7 +53,6 @@ links get **Open Link**.
 - It loads when you open it or refresh. It does not push new notifications.
 - It only shows what is still in the table. With the optional cleanup job from
   the [Android setup](../android/README.md), that is the last 24 hours.
-- The per-app mute settings in the Mac app do not apply here.
 - The app dropdown lists apps seen in the latest 1,000 notifications. Search
   covers the rest.
 

@@ -12,7 +12,7 @@ sealed class ConnectionCheck {
      */
     object RealtimeNotReady : ConnectionCheck()
 
-    /** The table streams, but predates reply support. */
+    /** The table streams, but the project predates reply support or app muting. */
     object SetupOutdated : ConnectionCheck()
     object Unreachable : ConnectionCheck()
     data class Unknown(val detail: String) : ConnectionCheck()
@@ -26,7 +26,8 @@ sealed class ConnectionCheck {
                 "Connected, but the table is not set up for realtime, so nothing would be " +
                     "mirrored. Run the SQL above again — it is safe to re-run."
             SetupOutdated ->
-                "Connected, but this project was set up before replies were supported. " +
+                "Connected, but this project was set up with older SQL, so replying or " +
+                    "muting apps from the Mac may not work. " +
                     "Run the SQL above again — it is safe to re-run."
             Unreachable -> "Could not reach the project. Check the URL and your connection."
             is Unknown -> "Something went wrong: $detail"

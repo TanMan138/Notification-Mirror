@@ -114,6 +114,87 @@ $$;
 
 grant execute on function public.mirror_setup_status() to anon;
 
+-- App muting. A row means muted: that app's notifications are never stored,
+-- and muting deletes the ones already stored. The Mac and Raycast write here.
+create table if not exists public.muted_apps (
+  app_name text primary key,
+  created_at timestamptz not null default now()
+);
+
+alter table public.muted_apps enable row level security;
+
+grant select, insert, delete on public.muted_apps to anon;
+
+drop policy if exists anon_select on public.muted_apps;
+drop policy if exists anon_insert on public.muted_apps;
+drop policy if exists anon_delete on public.muted_apps;
+
+create policy anon_select on public.muted_apps for select to anon using (true);
+create policy anon_insert on public.muted_apps for insert to anon with check (true);
+create policy anon_delete on public.muted_apps for delete to anon using (true);
+
+do $$
+begin
+  alter publication supabase_realtime add table public.muted_apps;
+exception when duplicate_object then null;
+end $$;
+
+-- The key both sides of every comparison go through: non-breaking space to
+-- space, trimmed, empty or null becomes Unknown. Clients write the key.
+create or replace function public.mirror_app_key(raw text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(nullif(btrim(replace(raw, chr(160), ' ')), ''), 'Unknown');
+$$;
+
+-- The advisory locks in the two trigger functions make an insert and a mute of
+-- the same app take turns. Without them a row arriving during the mute survives.
+-- Returning null skips the insert without an error, so a phone that does not
+-- know about muting keeps working.
+create or replace function public.mirror_drop_muted()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock_shared(hashtextextended(public.mirror_app_key(new.app_name), 0));
+  if exists (
+    select 1 from public.muted_apps m
+    where public.mirror_app_key(m.app_name) = public.mirror_app_key(new.app_name)
+  ) then
+    return null;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists mirror_drop_muted on public.notifications;
+create trigger mirror_drop_muted
+  before insert on public.notifications
+  for each row execute function public.mirror_drop_muted();
+
+-- Muting removes what that app already stored.
+create or replace function public.mirror_purge_muted()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended(public.mirror_app_key(new.app_name), 0));
+  delete from public.notifications n
+  where public.mirror_app_key(n.app_name) = public.mirror_app_key(new.app_name);
+  return null;
+end;
+$$;
+
+drop trigger if exists mirror_purge_muted on public.muted_apps;
+create trigger mirror_purge_muted
+  after insert on public.muted_apps
+  for each row execute function public.mirror_purge_muted();
+
 -- Deletes rows hourly. The phone also sweeps, but only while it is running,
 -- so without this a busy month can fill the free tier.
 create extension if not exists pg_cron;
@@ -130,6 +211,11 @@ The whole script is safe to re-run.
 **Upgrading from v1.0.0?** Run the script again. Replying from the Mac needs three
 columns that projects set up before it do not have, and **Test connection** says so
 if they are missing. Everything else keeps working in the meantime.
+
+**Set up before app muting?** Update the phone app first, since older versions
+copy the older script, or copy the script above. Then run it again. It adds the `muted_apps`
+table and the triggers that stop muted apps from being stored. Until then the Mac
+only hides muted banners, and **Test connection** reports the setup as outdated.
 
 If `create extension pg_cron` errors, enable **pg_cron** under Database → Extensions in the dashboard, then re-run.
 

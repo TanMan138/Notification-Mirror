@@ -68,7 +68,9 @@ export function connection() {
 
 /** Same rule as the Mac app: trimmed, non-breaking spaces count as spaces, empty is "Unknown". */
 export function displayAppName(raw: string | null): string {
-  return (raw ?? "").replace(/\u00a0/g, " ").trim() || "Unknown";
+  // Spaces only, as in the SQL mirror_app_key: trim() would also strip tabs and
+  // write a key the database triggers do not match.
+  return (raw ?? "").replace(/\u00a0/g, " ").replace(/^ +| +$/g, "") || "Unknown";
 }
 
 /**
@@ -185,6 +187,16 @@ export async function patchRow(id: string | number, body: Record<string, unknown
     method: "PATCH",
     headers: { ...headers, "Content-Type": "application/json", Prefer: "return=minimal" },
     body: JSON.stringify(body),
+  });
+  if (!response.ok) await parseJSON(response);
+}
+
+export async function muteApp(rawAppName: string | null): Promise<void> {
+  const { base, headers } = connection();
+  const response = await fetch(`${base}/rest/v1/muted_apps?on_conflict=app_name`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" },
+    body: JSON.stringify({ app_name: displayAppName(rawAppName) }),
   });
   if (!response.ok) await parseJSON(response);
 }
