@@ -1,12 +1,14 @@
 import {
   Action,
   ActionPanel,
+  Alert,
   Color,
   Icon,
   Image,
   Keyboard,
   List,
   Toast,
+  confirmAlert,
   getPreferenceValues,
   openExtensionPreferences,
   showToast,
@@ -16,6 +18,7 @@ import { useMemo, useState } from "react";
 import {
   MAX_ROWS,
   PAGE_SIZE,
+  HttpError,
   Row,
   RowFilter,
   appNamesURL,
@@ -23,6 +26,7 @@ import {
   connection,
   displayAppName,
   listURL,
+  muteApp,
   parseJSON,
   patchRow,
   urlProblem,
@@ -62,7 +66,7 @@ export default function Command() {
   const [showDetail, setShowDetail] = useCachedState("show-detail", false);
 
   // Distinct apps for the dropdown. Display name -> every raw app_name behind it.
-  const { data: appRows } = useFetch<{ app_name: string | null }[]>(appNamesURL(base), {
+  const { data: appRows, revalidate: revalidateApps } = useFetch<{ app_name: string | null }[]>(appNamesURL(base), {
     headers,
     execute: !problem,
     keepPreviousData: true,
@@ -120,6 +124,36 @@ export default function Command() {
       toast.style = Toast.Style.Failure;
       toast.title = "Could not dismiss";
       toast.message = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function mute(row: Row) {
+    const app = displayAppName(row.app_name);
+    if (
+      !(await confirmAlert({
+        title: `Mute ${app}?`,
+        message: "Stored notifications from this app will be deleted. You can unmute it from the Mac menu bar.",
+        primaryAction: { title: "Mute", style: Alert.ActionStyle.Destructive },
+      }))
+    )
+      return;
+
+    const toast = await showToast({ style: Toast.Style.Animated, title: `Muting ${app}…` });
+    try {
+      await muteApp(row.app_name);
+      toast.style = Toast.Style.Success;
+      toast.title = `Muted ${app}`;
+      revalidate();
+      revalidateApps();
+    } catch (err) {
+      toast.style = Toast.Style.Failure;
+      toast.title = `Could not mute ${app}`;
+      toast.message =
+        err instanceof HttpError && err.status === 404
+          ? "Re-run the setup SQL to create the muted apps table."
+          : err instanceof Error
+            ? err.message
+            : String(err);
     }
   }
 
@@ -205,6 +239,7 @@ export default function Command() {
               showDetail={showDetail}
               onToggleDetail={() => setShowDetail((value) => !value)}
               onDismiss={() => dismiss(row)}
+              onMute={() => mute(row)}
               onRefresh={revalidate}
             />
           ))
@@ -231,12 +266,14 @@ function NotificationItem({
   showDetail,
   onToggleDetail,
   onDismiss,
+  onMute,
   onRefresh,
 }: {
   row: Row;
   showDetail: boolean;
   onToggleDetail: () => void;
   onDismiss: () => void;
+  onMute: () => void;
   onRefresh: () => void;
 }) {
   const app = displayAppName(row.app_name);
@@ -311,6 +348,7 @@ function NotificationItem({
             />
           </ActionPanel.Section>
           <ActionPanel.Section>
+            <Action title={`Mute ${app}`} icon={Icon.BellDisabled} onAction={onMute} />
             {!row.is_dismissed ? (
               <Action
                 title="Dismiss on Phone"

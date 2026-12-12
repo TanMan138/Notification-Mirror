@@ -189,6 +189,16 @@ export async function patchRow(id: string | number, body: Record<string, unknown
   if (!response.ok) await parseJSON(response);
 }
 
+export async function muteApp(rawAppName: string | null): Promise<void> {
+  const { base, headers } = connection();
+  const response = await fetch(`${base}/rest/v1/muted_apps?on_conflict=app_name`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal" },
+    body: JSON.stringify({ app_name: displayAppName(rawAppName) }),
+  });
+  if (!response.ok) await parseJSON(response);
+}
+
 export async function fetchReplyStatus(id: string | number, signal?: AbortSignal): Promise<string | null> {
   const { base, headers } = connection();
   const response = await fetch(rowURL(base, id, "reply_status"), { headers, signal });
