@@ -150,6 +150,8 @@ as $$
   select coalesce(nullif(btrim(replace(raw, chr(160), ' ')), ''), 'Unknown');
 $$;
 
+-- The advisory locks in the two trigger functions make an insert and a mute of
+-- the same app take turns. Without them a row arriving during the mute survives.
 -- Returning null skips the insert without an error, so a phone that does not
 -- know about muting keeps working.
 create or replace function public.mirror_drop_muted()
@@ -158,6 +160,7 @@ language plpgsql
 set search_path = ''
 as $$
 begin
+  perform pg_advisory_xact_lock_shared(hashtextextended(public.mirror_app_key(new.app_name), 0));
   if exists (
     select 1 from public.muted_apps m
     where public.mirror_app_key(m.app_name) = public.mirror_app_key(new.app_name)
@@ -180,6 +183,7 @@ language plpgsql
 set search_path = ''
 as $$
 begin
+  perform pg_advisory_xact_lock(hashtextextended(public.mirror_app_key(new.app_name), 0));
   delete from public.notifications n
   where public.mirror_app_key(n.app_name) = public.mirror_app_key(new.app_name);
   return null;
