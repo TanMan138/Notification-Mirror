@@ -14,6 +14,7 @@ A native bridge that beams Android notifications to macOS, lets you reply to mes
 - **Reply from the Mac** — Messaging notifications arrive with a reply field. Type into the banner and the text is delivered by the app that posted it, using the notification's own `RemoteInput` action. If the notification is gone by then, the Mac says so and hands your text back rather than losing it.
 - **No duplicate banners** — Group summaries, the collapsed stand-in messaging apps post alongside the real notification, are filtered out on the phone.
 - **On-the-fly Base64 image encoding** — App icons are sent from the phone and shown in macOS notifications and in the menu bar app list.
+- **Raycast extension (optional)** — Browse, search and reply to recent notifications from Raycast, for when the Mac app was not open. See [raycast/README.md](raycast/README.md).
 - **Dynamic app filtering** — Enable or disable notifications per app from the macOS menu bar; state is stored in UserDefaults and survives restarts.
 - **Cloud-Powered WebSockets** — Powered by Supabase Realtime (PostgreSQL). It works anywhere in the world, unconstrained by local Wi-Fi limitations.
 - **Your own backend** — You create a free Supabase project and the two apps talk only through it. There is no shared server, no account to sign up for, and nothing for anyone else to see.
@@ -26,6 +27,7 @@ A native bridge that beams Android notifications to macOS, lets you reply to mes
 |-------|--------|
 | **Android** | Kotlin, `NotificationListenerService` to intercept notifications, and `Ktor` + `OkHttp` Supabase Realtime SDK. |
 | **Mac** | SwiftUI menu bar app, `UNUserNotificationCenter` for native notifications, and the Supabase Swift Realtime SDK. |
+| **Raycast** (optional) | TypeScript and React extension that reads the same table over Supabase's REST API. |
 | **Backend** | Supabase Postgres with Realtime channels enabled. |
 
 **Flow:**
@@ -59,11 +61,13 @@ Start with [android/README.md](android/README.md); the Mac just pairs with it.
 ```
 Android-Mac-Notification-Mirror/
 ├── macos/    # Xcode project (macOS menu bar app)
+├── raycast/  # Optional Raycast extension
 └── android/  # Android Studio project (Kotlin + NotificationListenerService)
 ```
 
 - **Android app setup:** See [android/README.md](android/README.md) — create the Supabase project, run the SQL, enter your keys. Start here.
 - **Mac app setup:** See [macos/README.md](macos/README.md) — paste the pairing code the phone generates.
+- **Raycast extension:** See [raycast/README.md](raycast/README.md) — optional, uses the same Supabase URL and key.
 
 ---
 
