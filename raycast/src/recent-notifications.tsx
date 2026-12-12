@@ -143,6 +143,8 @@ export default function Command() {
       await muteApp(row.app_name);
       toast.style = Toast.Style.Success;
       toast.title = `Muted ${app}`;
+      // Its dropdown entry goes away with its rows; do not stay filtered on it.
+      if (dropdown === `app:${app}`) setDropdown("all");
       revalidate();
       revalidateApps();
     } catch (err) {

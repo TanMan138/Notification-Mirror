@@ -154,7 +154,8 @@ final class MenuBarViewModel {
         guard let session = mutingSession else { return }
         // Queued here, synchronously, so they land before the first fetch.
         for (key, mirrored) in choicesBeforeAttach {
-            _ = enqueue { await self.write(key, mirrored, session) }
+            let replay = enqueue { await self.write(key, mirrored, session) }
+            Task { if await replay.value == .failed { self.onWriteFailed?([key], mirrored) } }
         }
         choicesBeforeAttach = [:]
     }
@@ -203,7 +204,13 @@ final class MenuBarViewModel {
     @discardableResult
     func setAppMirrored(_ name: String, _ mirrored: Bool) async -> Bool {
         let key = Self.appKey(name)
-        let session = mutingSession
+        guard let session = mutingSession else {
+            // Recorded before any suspension, so a project attached a moment
+            // later cannot miss it.
+            choicesBeforeAttach[key] = mirrored
+            setAppEnabled(key, mirrored)
+            return true
+        }
         let result = await queued { await self.write(key, mirrored, session) }
         if result == .failed { onWriteFailed?([key], mirrored) }
         return result == .applied
@@ -212,7 +219,6 @@ final class MenuBarViewModel {
     @MainActor
     private func write(_ key: String, _ mirrored: Bool, _ session: MutingSession?) async -> WriteResult {
         guard session === mutingSession else { return .superseded }
-        if session == nil { choicesBeforeAttach[key] = mirrored }
         if let session, writesThrough(session) {
             do {
                 if mirrored {

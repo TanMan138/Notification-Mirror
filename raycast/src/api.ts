@@ -68,7 +68,9 @@ export function connection() {
 
 /** Same rule as the Mac app: trimmed, non-breaking spaces count as spaces, empty is "Unknown". */
 export function displayAppName(raw: string | null): string {
-  return (raw ?? "").replace(/\u00a0/g, " ").trim() || "Unknown";
+  // Spaces only, as in the SQL mirror_app_key: trim() would also strip tabs and
+  // write a key the database triggers do not match.
+  return (raw ?? "").replace(/\u00a0/g, " ").replace(/^ +| +$/g, "") || "Unknown";
 }
 
 /**

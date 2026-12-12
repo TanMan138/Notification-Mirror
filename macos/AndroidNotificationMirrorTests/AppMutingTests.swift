@@ -205,6 +205,44 @@ private let offline = URLError(.notConnectedToInternet)
         #expect(reports == [["Mail", "Slack"]])
     }
 
+    @Test func attachingWhileAnEarlyChoiceIsStillQueuedDoesNotDropIt() async {
+        let defaults = isolatedDefaults()
+        let store = FakeMutedAppsStore()
+        let earlier = MenuBarViewModel(defaults: defaults)
+        earlier.attachMuting(store: store, projectURL: projectA)
+        await earlier.refreshMutes()
+
+        let viewModel = MenuBarViewModel(defaults: defaults)
+        let tap = Task { await viewModel.setAppMirrored("Slack", false) }
+        // Let the tap start, but not finish, before the project arrives.
+        await Task.yield()
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        _ = await tap.value
+        await viewModel.refreshMutes()
+
+        #expect(store.muted == ["Slack"])
+        #expect(viewModel.appFilter["Slack"] == false)
+    }
+
+    @Test func aFailedReplayOfAnEarlyChoiceIsReported() async {
+        let defaults = isolatedDefaults()
+        let store = FakeMutedAppsStore()
+        let earlier = MenuBarViewModel(defaults: defaults)
+        earlier.attachMuting(store: store, projectURL: projectA)
+        await earlier.refreshMutes()
+
+        let viewModel = MenuBarViewModel(defaults: defaults)
+        var failures: [[String]] = []
+        viewModel.onWriteFailed = { apps, _ in failures.append(apps) }
+        await viewModel.setAppMirrored("Slack", false)
+        store.writeError = offline
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        await viewModel.refreshMutes()
+        await settle()
+
+        #expect(failures == [["Slack"]])
+    }
+
     // MARK: - App key
 
     @Test func appKeyTurnsANonBreakingSpaceIntoASpace() {
