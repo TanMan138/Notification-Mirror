@@ -3,6 +3,36 @@ import Supabase
 import Testing
 @testable import AndroidNotificationMirror
 
+/// Holds one store call open so a test can act while it is in flight.
+@MainActor
+final class Gate {
+    private(set) var reached = false
+    private var isOpen = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        reached = true
+        if isOpen { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func open() {
+        isOpen = true
+        waiter?.resume()
+        waiter = nil
+    }
+
+    func untilReached() async {
+        while !reached { await Task.yield() }
+    }
+}
+
+/// Lets already-started tasks run as far as they can.
+@MainActor
+private func settle() async {
+    for _ in 0..<50 { await Task.yield() }
+}
+
 /// Stands in for the muted_apps table. Mirrors the server's semantics: muting
 /// an already muted app and unmuting an app that is not muted both succeed.
 @MainActor
@@ -13,6 +43,10 @@ final class FakeMutedAppsStore: MutedAppsStore {
     private(set) var muteCalls: [String] = []
     private(set) var unmuteCalls: [String] = []
     var beforeFetchReturns: (() -> Void)?
+    /// Each is consumed by the next matching call. The fetch gate holds the
+    /// answer taken before it closed, like a slow response.
+    var fetchGate: Gate?
+    var muteGate: Gate?
 
     init(muted: Set<String> = []) {
         self.muted = muted
@@ -21,11 +55,20 @@ final class FakeMutedAppsStore: MutedAppsStore {
     func fetchMutedApps() async throws -> Set<String> {
         if let fetchError { throw fetchError }
         beforeFetchReturns?()
-        return muted
+        let snapshot = muted
+        if let gate = fetchGate {
+            fetchGate = nil
+            await gate.wait()
+        }
+        return snapshot
     }
 
     func muteApp(_ appName: String) async throws {
         muteCalls.append(appName)
+        if let gate = muteGate {
+            muteGate = nil
+            await gate.wait()
+        }
         if let writeError { throw writeError }
         muted.insert(appName)
     }
@@ -49,6 +92,68 @@ private let offline = URLError(.notConnectedToInternet)
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         return defaults
+    }
+
+    // MARK: - Ordering
+
+    @Test func aToggleDuringTheFirstUploadIsNotLost() async {
+        let viewModel = MenuBarViewModel(defaults: isolatedDefaults())
+        viewModel.setAppEnabled("Slack", false)
+        let store = FakeMutedAppsStore()
+        let gate = Gate()
+        store.muteGate = gate
+        viewModel.attachMuting(store: store, projectURL: projectA)
+
+        let sync = Task { await viewModel.refreshMutes() }
+        await gate.untilReached()
+        let toggle = Task { await viewModel.setAppMirrored("Slack", true) }
+        await settle()
+        gate.open()
+        _ = await sync.value
+        _ = await toggle.value
+
+        #expect(viewModel.appFilter["Slack"] == true)
+        #expect(store.muted.isEmpty)
+    }
+
+    @Test func writesReachTheServerInTapOrder() async {
+        let viewModel = MenuBarViewModel(defaults: isolatedDefaults())
+        let store = FakeMutedAppsStore()
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        await viewModel.refreshMutes()
+        let gate = Gate()
+        store.muteGate = gate
+
+        let mute = Task { await viewModel.setAppMirrored("Slack", false) }
+        await gate.untilReached()
+        let unmute = Task { await viewModel.setAppMirrored("Slack", true) }
+        await settle()
+        gate.open()
+        _ = await mute.value
+        _ = await unmute.value
+
+        #expect(viewModel.appFilter["Slack"] == true)
+        #expect(store.muted.isEmpty)
+    }
+
+    @Test func anOlderFetchDoesNotOverwriteANewerOne() async {
+        let viewModel = MenuBarViewModel(defaults: isolatedDefaults())
+        let store = FakeMutedAppsStore()
+        viewModel.attachMuting(store: store, projectURL: projectA)
+        await viewModel.refreshMutes()
+        let gate = Gate()
+        store.fetchGate = gate
+
+        let older = Task { await viewModel.refreshMutes() }
+        await gate.untilReached()
+        store.muted = ["Slack"]
+        let newer = Task { await viewModel.refreshMutes() }
+        await settle()
+        gate.open()
+        _ = await older.value
+        _ = await newer.value
+
+        #expect(viewModel.appFilter["Slack"] == false)
     }
 
     // MARK: - App key

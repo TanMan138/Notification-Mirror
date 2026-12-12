@@ -40,9 +40,8 @@ final class MenuBarViewModel {
 
     private let defaults: UserDefaults
     private var mutingSession: MutingSession?
-    /// Bumped by every applied toggle, so a fetch that started before it cannot
-    /// roll the checkmark back.
-    private var writeEpoch = 0
+    /// The last queued muting operation; see `queued`.
+    private var lastMutingTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -137,15 +136,22 @@ final class MenuBarViewModel {
             mutingSession = nil
         }
         mutingState = .unknown
+        lastMutingTask = nil
     }
 
     /// Fetches the server set and applies it. The first success for a project
     /// uploads this Mac's mutes before adopting the server set, so moving to a
     /// new project carries them over instead of wiping them.
+    @MainActor
     @discardableResult
     func refreshMutes() async -> MutingState {
         guard let session = mutingSession else { return mutingState }
-        let startEpoch = writeEpoch
+        return await queued { await self.fetchAndApply(session) }
+    }
+
+    @MainActor
+    private func fetchAndApply(_ session: MutingSession) async -> MutingState {
+        guard session === mutingSession else { return mutingState }
         do {
             var server = Set(try await session.store.fetchMutedApps().map(Self.appKey))
             guard session === mutingSession else { return mutingState }
@@ -158,11 +164,6 @@ final class MenuBarViewModel {
                 guard session === mutingSession else { return mutingState }
                 server.formUnion(local)
                 markSynced(session.projectURL)
-            } else if writeEpoch != startEpoch {
-                // A toggle landed meanwhile and is newer than this fetch. A
-                // realtime change for it triggers another refresh.
-                mutingState = .available
-                return mutingState
             }
 
             apply(server)
@@ -178,10 +179,18 @@ final class MenuBarViewModel {
 
     /// Changes one app's checkmark. Writes through to the server when the
     /// server is the truth; a failed write changes nothing.
+    @MainActor
     @discardableResult
     func setAppMirrored(_ name: String, _ mirrored: Bool) async -> Bool {
         let key = Self.appKey(name)
-        if let session = mutingSession, writesThrough(session) {
+        let session = mutingSession
+        return await queued { await self.write(key, mirrored, session) }
+    }
+
+    @MainActor
+    private func write(_ key: String, _ mirrored: Bool, _ session: MutingSession?) async -> Bool {
+        guard session === mutingSession else { return false }
+        if let session, writesThrough(session) {
             do {
                 if mirrored {
                     try await session.store.unmuteApp(key)
@@ -193,7 +202,6 @@ final class MenuBarViewModel {
             }
             guard session === mutingSession else { return false }
         }
-        writeEpoch += 1
         setAppEnabled(key, mirrored)
         return true
     }
@@ -202,6 +210,20 @@ final class MenuBarViewModel {
         for name in appFilter.keys.sorted() where appFilter[name] != mirrored {
             await setAppMirrored(name, mirrored)
         }
+    }
+
+    /// Runs muting reads and writes one at a time, in the order they were asked
+    /// for. Overlapping them let an older answer overwrite a newer one, and let
+    /// a toggle made during the first upload be undone by it.
+    @MainActor
+    private func queued<T: Sendable>(_ operation: @escaping @MainActor () async -> T) async -> T {
+        let previous = lastMutingTask
+        let task = Task { @MainActor in
+            await previous?.value
+            return await operation()
+        }
+        lastMutingTask = Task { _ = await task.value }
+        return await task.value
     }
 
     /// Before a project's first sync, a toggle stays local and is uploaded by

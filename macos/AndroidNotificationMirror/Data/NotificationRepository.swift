@@ -220,6 +220,9 @@ final class NotificationRepository {
                 )
                 do {
                     try await channel.subscribeWithError()
+                    // Changes made between the last fetch and the join are
+                    // never replayed, so ask again now that it is listening.
+                    continuation.yield(())
                     for await _ in changes {
                         continuation.yield(())
                     }
