@@ -28,7 +28,7 @@ Check with `git diff <previous-tag>..HEAD -- android/app/src/main/res/values/str
 while silently dropping every reply. The phone shows a warning card when it
 detects this, but a user who never reopens the app will not see it.
 
-The release after `v1.1.0` needs it too: app muting adds the `muted_apps` table
+`v1.2.0` needs it too: app muting adds the `muted_apps` table
 and its triggers. Without them muting only hides banners on the Mac.
 
 ## One-time setup

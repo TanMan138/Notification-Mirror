@@ -60,7 +60,7 @@ they do not show in Raycast either. Tick it again to unmute.
 - An app appears in the list after it has sent one notification.
 - If a mute or unmute cannot reach the database, a notification tells you.
 - If the menu says **Re-run setup SQL to stop storing muted apps**, your project
-  was set up before muting existed. Until you run the script again, muting only
+  was set up before muting existed. Click that line to open the steps. Until you run the script again, muting only
   hides banners on this Mac. See
   [Upgrading](../android/README.md#3-create-the-table).
 

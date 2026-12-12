@@ -1,6 +1,11 @@
 import SwiftUI
 import AppKit
 
+/// Where the setup SQL and the upgrade steps live.
+private let setupInstructionsURL = URL(
+    string: "https://github.com/TanMan138/Notification-Mirror/blob/main/android/README.md#3-create-the-table"
+)!
+
 struct MenuBarContentView: View {
     @Bindable var viewModel: MenuBarViewModel
 
@@ -32,8 +37,9 @@ struct MenuBarContentView: View {
         // App Notifications submenu — enable/disable per app (checkmark = enabled)
         Menu("App Notifications") {
             if viewModel.mutingState == .tableMissing {
-                Text("Re-run setup SQL to stop storing muted apps")
-                    .disabled(true)
+                Button("Re-run setup SQL to stop storing muted apps…") {
+                    NSWorkspace.shared.open(setupInstructionsURL)
+                }
                 Divider()
             }
             if viewModel.appFilter.isEmpty {
