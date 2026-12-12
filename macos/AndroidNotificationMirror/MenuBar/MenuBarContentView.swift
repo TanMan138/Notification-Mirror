@@ -31,25 +31,28 @@ struct MenuBarContentView: View {
     private var configuredMenu: some View {
         // App Notifications submenu — enable/disable per app (checkmark = enabled)
         Menu("App Notifications") {
+            if viewModel.mutingState == .tableMissing {
+                Text("Re-run setup SQL to stop storing muted apps")
+                    .disabled(true)
+                Divider()
+            }
             if viewModel.appFilter.isEmpty {
                 Text("No apps discovered yet")
                     .disabled(true)
             } else {
                 Button("Enable All") {
-                    for appName in viewModel.appFilter.keys {
-                        viewModel.setAppEnabled(appName, true)
-                    }
+                    Task { await viewModel.setAllAppsMirrored(true) }
                 }
                 Button("Disable All") {
-                    for appName in viewModel.appFilter.keys {
-                        viewModel.setAppEnabled(appName, false)
-                    }
+                    Task { await viewModel.setAllAppsMirrored(false) }
                 }
                 Divider()
                 ForEach(viewModel.appFilter.keys.sorted(), id: \.self) { appName in
                     Toggle(isOn: Binding(
                         get: { viewModel.appFilter[appName] ?? true },
-                        set: { viewModel.setAppEnabled(appName, $0) }
+                        // Written through first; the checkmark moves only once
+                        // the write succeeds.
+                        set: { mirrored in Task { await viewModel.setAppMirrored(appName, mirrored) } }
                     )) {
                         Label {
                             Text(appName)

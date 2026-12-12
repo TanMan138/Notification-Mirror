@@ -6,6 +6,7 @@ private let log = Logger(subsystem: "com.tanman138.AndroidNotificationMirror", c
 
 private let dismissActionIdentifier = "DISMISS_ACTION"
 private let replyActionIdentifier = "REPLY_ACTION"
+private let muteActionIdentifier = "MUTE_APP_ACTION"
 private let mirrorCategoryIdentifier = "MIRROR_NOTIFICATION"
 private let repliableCategoryIdentifier = "MIRROR_REPLIABLE"
 private let failureCategoryIdentifier = "MIRROR_REPLY_FAILED"
@@ -30,13 +31,16 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private let onDismissRequested: (String?, String) -> Void
     private let onReplyRequested: (String?, String, String) -> Void
+    private let onMuteRequested: (String) -> Void
 
     init(
         onDismissRequested: @escaping (String?, String) -> Void,
-        onReplyRequested: @escaping (String?, String, String) -> Void
+        onReplyRequested: @escaping (String?, String, String) -> Void,
+        onMuteRequested: @escaping (String) -> Void
     ) {
         self.onDismissRequested = onDismissRequested
         self.onReplyRequested = onReplyRequested
+        self.onMuteRequested = onMuteRequested
         super.init()
         center.delegate = self
         registerCategories()
@@ -55,10 +59,15 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             textInputButtonTitle: "Send",
             textInputPlaceholder: "Reply"
         )
+        let mute = UNNotificationAction(
+            identifier: muteActionIdentifier,
+            title: "Mute This App",
+            options: [.destructive]
+        )
         center.setNotificationCategories([
             UNNotificationCategory(
                 identifier: mirrorCategoryIdentifier,
-                actions: [dismiss],
+                actions: [dismiss, mute],
                 intentIdentifiers: [],
                 options: []
             ),
@@ -66,7 +75,7 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             // reply field never appears where the reply would have nowhere to go.
             UNNotificationCategory(
                 identifier: repliableCategoryIdentifier,
-                actions: [reply, dismiss],
+                actions: [reply, dismiss, mute],
                 intentIdentifiers: [],
                 options: []
             ),
@@ -99,7 +108,9 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             "notificationKey": notification.notificationKey,
             // Replies address the row, not the key: one key covers a whole
             // conversation, so filtering on it replies to every past message.
-            "rowID": notification.id ?? ""
+            "rowID": notification.id ?? "",
+            // The key, not the raw name, so muting matches what the database compares.
+            "appName": MenuBarViewModel.appKey(notification.appName)
         ]
 
         if let appName = notification.appName {
@@ -187,6 +198,12 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             let text = textResponse.userText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
             onReplyRequested(rowID, key, text)
+            return
+        }
+
+        if response.actionIdentifier == muteActionIdentifier {
+            let appName = response.notification.request.content.userInfo["appName"] as? String
+            onMuteRequested(MenuBarViewModel.appKey(appName))
             return
         }
 

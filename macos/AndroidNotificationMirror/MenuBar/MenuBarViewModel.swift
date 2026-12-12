@@ -3,6 +3,7 @@ import ServiceManagement
 
 private let appFilterKey = "com.androidnotificationmirror.appFilter"
 private let appIconsKey = "com.androidnotificationmirror.appIcons"
+private let mutesSyncedProjectsKey = "com.androidnotificationmirror.mutesSyncedProjects"
 
 @Observable
 final class MenuBarViewModel {
@@ -10,21 +11,53 @@ final class MenuBarViewModel {
 
     var isConfigured: Bool = false
     var realtimeConnectionStatus: RealtimeConnectionStatus = .disconnected
+    /// Every app seen on this Mac or muted on the server, keyed by `appKey`.
+    /// True means mirrored. Once muting is available this mirrors the server set,
+    /// so it is also what gets uploaded when the Mac moves to a new project.
     var appFilter: [String: Bool] = [:]
     var appIcons: [String: String] = [:]
     var launchAtLogin: Bool = false
+    private(set) var mutingState: MutingState = .unknown
+
+    var mutingAvailable: Bool { mutingState == .available }
 
     enum RealtimeConnectionStatus: String {
         case connected = "Connected"
         case disconnected = "Disconnected"
     }
 
+    /// One configured project. Compared by identity so a result that arrives
+    /// after a project switch is dropped rather than applied to the new one.
+    private final class MutingSession {
+        let store: MutedAppsStore
+        let projectURL: String
+
+        init(store: MutedAppsStore, projectURL: String) {
+            self.store = store
+            self.projectURL = projectURL
+        }
+    }
+
     private let defaults: UserDefaults
+    private var mutingSession: MutingSession?
+    /// Bumped by every applied toggle, so a fetch that started before it cannot
+    /// roll the checkmark back.
+    private var writeEpoch = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         loadAppFilter()
         launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    /// The key both apps and the database compare on. Must match the SQL
+    /// `mirror_app_key`: non-breaking space to space, trim spaces, empty becomes
+    /// "Unknown".
+    static func appKey(_ raw: String?) -> String {
+        let trimmed = (raw ?? "")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        return trimmed.isEmpty ? "Unknown" : trimmed
     }
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -43,11 +76,19 @@ final class MenuBarViewModel {
     private func loadAppFilter() {
         if let data = defaults.data(forKey: appFilterKey),
            let decoded = try? JSONDecoder().decode([String: Bool].self, from: data) {
-            appFilter = decoded
+            // Older builds keyed on a whitespace-trimmed name, which kept
+            // non-breaking spaces. A mute under any spelling wins.
+            for (name, enabled) in decoded {
+                let key = Self.appKey(name)
+                appFilter[key] = (appFilter[key] ?? true) && enabled
+            }
         }
         if let data = defaults.data(forKey: appIconsKey),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
-            appIcons = decoded
+            for (name, icon) in decoded.sorted(by: { $0.key < $1.key }) {
+                let key = Self.appKey(name)
+                if appIcons[key] == nil { appIcons[key] = icon }
+            }
         }
     }
 
@@ -61,10 +102,11 @@ final class MenuBarViewModel {
     }
 
     /// Registers an app if new (default enabled), returns whether to show the notification.
+    /// The database already drops muted rows when muting is available; this also
+    /// covers old projects and banners that were in flight when the mute landed.
     @MainActor
     func shouldShowNotification(forApp appName: String?, appIconBase64: String? = nil) -> Bool {
-        let trimmed = appName?.trimmingCharacters(in: .whitespaces) ?? ""
-        let name = trimmed.isEmpty ? "Unknown" : trimmed
+        let name = Self.appKey(appName)
         if appFilter[name] == nil {
             appFilter[name] = true
             if let icon = appIconBase64 {
@@ -78,9 +120,118 @@ final class MenuBarViewModel {
         return appFilter[name] ?? true
     }
 
+    /// Local only. Use `setAppMirrored` from the UI.
     func setAppEnabled(_ name: String, _ enabled: Bool) {
-        appFilter[name] = enabled
+        appFilter[Self.appKey(name)] = enabled
         saveAppFilter()
     }
 
+    // MARK: - Muting
+
+    /// Points muting at a project, or at nothing when unconfigured. Resets the
+    /// state until the first fetch for that project answers.
+    func attachMuting(store: MutedAppsStore?, projectURL: String?) {
+        if let store, let projectURL {
+            mutingSession = MutingSession(store: store, projectURL: projectURL)
+        } else {
+            mutingSession = nil
+        }
+        mutingState = .unknown
+    }
+
+    /// Fetches the server set and applies it. The first success for a project
+    /// uploads this Mac's mutes before adopting the server set, so moving to a
+    /// new project carries them over instead of wiping them.
+    @discardableResult
+    func refreshMutes() async -> MutingState {
+        guard let session = mutingSession else { return mutingState }
+        let startEpoch = writeEpoch
+        do {
+            var server = Set(try await session.store.fetchMutedApps().map(Self.appKey))
+            guard session === mutingSession else { return mutingState }
+
+            if !syncedProjects.contains(session.projectURL) {
+                let local = Set(appFilter.filter { !$0.value }.keys)
+                for name in local.subtracting(server).sorted() {
+                    try await session.store.muteApp(name)
+                }
+                guard session === mutingSession else { return mutingState }
+                server.formUnion(local)
+                markSynced(session.projectURL)
+            } else if writeEpoch != startEpoch {
+                // A toggle landed meanwhile and is newer than this fetch. A
+                // realtime change for it triggers another refresh.
+                mutingState = .available
+                return mutingState
+            }
+
+            apply(server)
+            mutingState = .available
+        } catch MutedAppsError.tableMissing {
+            if session === mutingSession { mutingState = .tableMissing }
+        } catch {
+            // Offline or similar: keep whatever is known. An available state
+            // stays available with the last fetched set.
+        }
+        return mutingState
+    }
+
+    /// Changes one app's checkmark. Writes through to the server when the
+    /// server is the truth; a failed write changes nothing.
+    @discardableResult
+    func setAppMirrored(_ name: String, _ mirrored: Bool) async -> Bool {
+        let key = Self.appKey(name)
+        if let session = mutingSession, writesThrough(session) {
+            do {
+                if mirrored {
+                    try await session.store.unmuteApp(key)
+                } else {
+                    try await session.store.muteApp(key)
+                }
+            } catch {
+                return false
+            }
+            guard session === mutingSession else { return false }
+        }
+        writeEpoch += 1
+        setAppEnabled(key, mirrored)
+        return true
+    }
+
+    func setAllAppsMirrored(_ mirrored: Bool) async {
+        for name in appFilter.keys.sorted() where appFilter[name] != mirrored {
+            await setAppMirrored(name, mirrored)
+        }
+    }
+
+    /// Before a project's first sync, a toggle stays local and is uploaded by
+    /// that sync. After it, a local-only toggle would be undone by the next
+    /// fetch, so the write is attempted even while offline, and fails cleanly.
+    private func writesThrough(_ session: MutingSession) -> Bool {
+        switch mutingState {
+        case .available: return true
+        case .tableMissing: return false
+        case .unknown: return syncedProjects.contains(session.projectURL)
+        }
+    }
+
+    private func apply(_ muted: Set<String>) {
+        for key in appFilter.keys {
+            appFilter[key] = !muted.contains(key)
+        }
+        for key in muted where appFilter[key] == nil {
+            appFilter[key] = false
+        }
+        saveAppFilter()
+    }
+
+    private var syncedProjects: Set<String> {
+        Set(defaults.stringArray(forKey: mutesSyncedProjectsKey) ?? [])
+    }
+
+    private func markSynced(_ projectURL: String) {
+        var projects = syncedProjects
+        projects.insert(projectURL)
+        defaults.set(projects.sorted(), forKey: mutesSyncedProjectsKey)
+    }
 }

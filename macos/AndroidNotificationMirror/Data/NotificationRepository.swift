@@ -7,6 +7,8 @@ private let log = Logger(subsystem: "com.tanman138.AndroidNotificationMirror", c
 private let notificationsTable = "notifications"
 private let notificationsChannel = "public:notifications"
 private let statusFunction = "mirror_setup_status"
+private let mutedAppsTable = "muted_apps"
+private let mutedAppsChannel = "public:muted_apps"
 
 struct SetupStatus: Decodable {
     let inPublication: Bool
@@ -133,25 +135,43 @@ final class NotificationRepository {
         }
         // Reaching the table proves nothing about delivery: a table outside the
         // realtime publication reads fine and streams nothing.
-        return await checkRealtimeReady()
-    }
-
-    private func checkRealtimeReady() async -> ConnectionCheck {
+        let status: SetupStatus?
         do {
             let rows: [SetupStatus] = try await client.rpc(statusFunction).execute().value
-            return Self.setupCheck(rows.first)
+            status = rows.first
         } catch {
             // Missing function means the project was set up from older SQL.
-            return .realtimeNotReady
+            status = nil
         }
+
+        // mirror_setup_status() deliberately does not report muted_apps, so
+        // older app builds keep passing; probe the table directly instead.
+        do {
+            _ = try await client.from(mutedAppsTable).select().limit(1).execute()
+        } catch {
+            if Self.isTableMissing(error) {
+                return Self.setupCheck(status, mutedAppsTable: false)
+            }
+            return Self.classify(error)
+        }
+        return Self.setupCheck(status, mutedAppsTable: true)
     }
 
     /// Turns a status row into a verdict. Nil means the function is missing.
-    static func setupCheck(_ status: SetupStatus?) -> ConnectionCheck {
+    /// A realtime problem wins: it means nothing mirrors at all.
+    static func setupCheck(_ status: SetupStatus?, mutedAppsTable: Bool) -> ConnectionCheck {
         guard let status, status.inPublication, status.replicaIdentityFull else {
             return .realtimeNotReady
         }
-        return status.replyColumns ? .ok : .setupOutdated
+        return status.replyColumns && mutedAppsTable ? .ok : .setupOutdated
+    }
+
+    /// PostgREST answers PGRST205 for a table it does not know.
+    static func isTableMissing(_ error: Error) -> Bool {
+        if let error = error as? PostgrestError {
+            return error.code == "PGRST205"
+        }
+        return classify(error) == .tableMissing
     }
 
     /// Maps a probe failure onto something a user can act on. Confirmed against
@@ -184,6 +204,36 @@ final class NotificationRepository {
             .trimmingCharacters(in: .whitespaces) ?? ""
         return first.isEmpty ? "\(type(of: error))" : first
     }
+
+    /// Emits once per change to muted_apps. Its own channel, so a project
+    /// without the table cannot break the notifications channel. The channel is
+    /// removed when the stream ends: a channel is cached by topic and cannot be
+    /// joined twice, so the next call needs a fresh one.
+    func mutedAppChanges() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let task = Task {
+                let channel = self.client.channel(mutedAppsChannel)
+                let changes = channel.postgresChange(
+                    AnyAction.self,
+                    schema: "public",
+                    table: mutedAppsTable
+                )
+                do {
+                    try await channel.subscribeWithError()
+                    for await _ in changes {
+                        continuation.yield(())
+                    }
+                } catch {
+                    log.error("Could not subscribe to muted apps: \(Self.safeDetail(error))")
+                }
+                await self.client.removeChannel(channel)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: - Addressing rows
 
     /// Addresses the row by primary key when one is known, for the same reason
     /// sendReply does: one notification_key covers a whole conversation.
@@ -220,5 +270,69 @@ final class NotificationRepository {
         } catch {
             log.error("Could not send the reply: \(error.localizedDescription)")
         }
+    }
+}
+
+private struct MutedAppRow: Codable {
+    let appName: String
+
+    enum CodingKeys: String, CodingKey {
+        case appName = "app_name"
+    }
+}
+
+extension NotificationRepository: MutedAppsStore {
+
+    func fetchMutedApps() async throws -> Set<String> {
+        do {
+            let rows: [MutedAppRow] = try await client
+                .from(mutedAppsTable)
+                .select("app_name")
+                .execute()
+                .value
+            return Set(rows.map(\.appName))
+        } catch {
+            throw Self.mutingError(error, action: "fetch muted apps")
+        }
+    }
+
+    /// Ignoring duplicates makes muting an already muted app a no-op rather
+    /// than a conflict.
+    func muteApp(_ appName: String) async throws {
+        do {
+            try await client
+                .from(mutedAppsTable)
+                .upsert(
+                    MutedAppRow(appName: appName),
+                    onConflict: "app_name",
+                    returning: .minimal,
+                    ignoreDuplicates: true
+                )
+                .execute()
+        } catch {
+            throw Self.mutingError(error, action: "mute an app")
+        }
+    }
+
+    /// Deleting a row that is not there matches nothing and succeeds.
+    func unmuteApp(_ appName: String) async throws {
+        do {
+            try await client
+                .from(mutedAppsTable)
+                .delete(returning: .minimal)
+                .eq("app_name", value: appName)
+                .execute()
+        } catch {
+            throw Self.mutingError(error, action: "unmute an app")
+        }
+    }
+
+    private static func mutingError(_ error: Error, action: String) -> Error {
+        if isTableMissing(error) {
+            log.info("Cannot \(action, privacy: .public): muted_apps is missing.")
+            return MutedAppsError.tableMissing
+        }
+        log.error("Could not \(action, privacy: .public): \(safeDetail(error))")
+        return error
     }
 }
