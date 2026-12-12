@@ -212,7 +212,8 @@ The whole script is safe to re-run.
 columns that projects set up before it do not have, and **Test connection** says so
 if they are missing. Everything else keeps working in the meantime.
 
-**Set up before app muting?** Run the script again. It adds the `muted_apps`
+**Set up before app muting?** Update the phone app first, since older versions
+copy the older script, or copy the script above. Then run it again. It adds the `muted_apps`
 table and the triggers that stop muted apps from being stored. Until then the Mac
 only hides muted banners, and **Test connection** reports the setup as outdated.
 

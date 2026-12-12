@@ -50,6 +50,20 @@ Two-way dismissal works out of the box: choosing **Clear on Phone** flips `is_di
 
 Credentials are stored in the macOS Keychain.
 
+## Muting apps
+
+Mute an app from **App Notifications** in the menu bar (untick it), or with
+**Mute This App** on one of its banners (under **Options**). Your database then
+stops storing that app's notifications and deletes the ones already there, so
+they do not show in Raycast either. Tick it again to unmute.
+
+- An app appears in the list after it has sent one notification.
+- If a mute or unmute cannot reach the database, a notification tells you.
+- If the menu says **Re-run setup SQL to stop storing muted apps**, your project
+  was set up before muting existed. Until you run the script again, muting only
+  hides banners on this Mac. See
+  [Upgrading](../android/README.md#3-create-the-table).
+
 ## Building from source
 
 Open `AndroidNotificationMirror.xcodeproj` in Xcode.

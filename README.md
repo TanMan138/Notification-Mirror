@@ -33,7 +33,7 @@ A native bridge that beams Android notifications to macOS, lets you reply to mes
 **Flow:**
 
 1. **Android**: `NotificationListenerService` receives a notification → app encodes title, body, app name, icon (Base64) → executes an `INSERT` on the Supabase `notifications` table.
-2. **Mac**: The menu bar app subscribes to `postgresChange` events on the `notifications` table. It receives the `INSERT` payload, checks the per-app filter, and displays a native macOS notification with a “Clear on Phone” action.
+2. **Mac**: The menu bar app subscribes to `postgresChange` events on the `notifications` table. Muted apps never get this far: a trigger in the database discards their rows. It receives the `INSERT` payload and displays a native macOS notification with a “Clear on Phone” action.
 3. **Mac**: User taps “Clear on Phone” → Mac updates the row in the `notifications` table, setting `is_dismissed = true`.
 4. **Android**: A background listener subscribed to `UPDATE` events sees `is_dismissed = true` → extracts the `notification_key` and uses native Android APIs to cancel the notification on the phone.
 5. **Mac**: For a notification the phone flagged repliable, the banner carries a reply field. Sending writes `reply_text` and `reply_status = 'pending'` to that row.

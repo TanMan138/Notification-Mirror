@@ -18,8 +18,8 @@ cannot migrate anyone itself. When the setup SQL in
 `android/app/src/main/res/values/strings.xml` has changed since the previous
 tag, the draft release notes must say so, in the first paragraph:
 
-> **Upgrading?** Re-run the setup SQL from the README in your Supabase SQL
-> editor. It is safe to re-run.
+> **Upgrading?** Update the phone app, then re-run the setup SQL it shows (also
+> in the Android README) in your Supabase SQL editor. It is safe to re-run.
 
 Check with `git diff <previous-tag>..HEAD -- android/app/src/main/res/values/strings.xml`.
 
@@ -27,6 +27,9 @@ Check with `git diff <previous-tag>..HEAD -- android/app/src/main/res/values/str
 `reply_text`, and `reply_status`, and a project without them mirrors normally
 while silently dropping every reply. The phone shows a warning card when it
 detects this, but a user who never reopens the app will not see it.
+
+The release after `v1.1.0` needs it too: app muting adds the `muted_apps` table
+and its triggers. Without them muting only hides banners on the Mac.
 
 ## One-time setup
 
